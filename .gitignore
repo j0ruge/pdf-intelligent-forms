@@ -1,0 +1,25 @@
+# PDF reference (proprietary, large binary)
+AcrobatDC_js_api_reference.pdf
+
+# IDE / editor
+.cursor/
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Temporary
+*.tmp
+*.bak
+*.log
+
+# Legacy files from template (already deleted)
+*.png
+n8n_clients.json
+loadClients.js
