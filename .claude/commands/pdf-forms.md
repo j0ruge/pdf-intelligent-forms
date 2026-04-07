@@ -3031,7 +3031,7 @@ if (sectionParent) {
 
 #### Cascading Dropdown Template
 
-Cascading dropdowns are a common requirement: selecting a value in a parent dropdown populates a dependent child dropdown with a filtered set of options. The data mapping lives in a document-level script, and the cascading logic runs in the parent's **Keystroke** event when `event.willCommit` is true.
+Cascading dropdowns are a common requirement: selecting a value in a parent dropdown populates a dependent child dropdown with a filtered set of options. The data mapping lives **either** in a document-level script (for static, rarely-changing data) **or** in a JSON file embedded as a PDF attachment (for data that gets updated periodically by a non-developer — see "Data-Driven Dropdowns from PDF Attachments" below). The cascading logic runs in the parent's **Keystroke** event when `event.willCommit` is true.
 
 **Step 1: Document-level data structure**
 
@@ -3179,6 +3179,265 @@ if (event.willCommit) {
     }
 }
 ```
+
+#### Data-Driven Dropdowns from PDF Attachments (JSON)
+
+A common production scenario: the dropdown options come from a list that someone other than the form developer maintains — a customer database, a parts catalog, a list of ports updated by ops. Hardcoding the data inside a document-level script means every update requires rebuilding the PDF (or at least re-injecting the script). The alternative is to embed the data as a **JSON file attached to the PDF** and have a document-level script load it on open via `getDataObjectContents()` + `util.stringFromStream()`.
+
+WHY pick attachment-based over hardcoded:
+
+| Concern | Hardcoded in document script | Embedded JSON attachment |
+|---|---|---|
+| Update by non-developer | Requires editing JS code inside the PDF | Replace the attached file (e.g., via `pdf-lib` from a CSV/XLSX export) |
+| Round-trip on data change | Re-inject script → resave PDF | Re-attach JSON → resave PDF (no script touch) |
+| Auditability of changes | Buried in JS string | JSON diff in source control |
+| List size limit (perf) | Acceptable up to ~200 items | Acceptable up to ~10000 items with `setItems` |
+| Distribution model | Single PDF | Single PDF (data travels with the form) |
+
+When the data changes weekly or comes from an external system, attachment-based wins. When the data is small, static, and hand-curated by the developer, hardcoded is simpler.
+
+**Step 1: Loader function (read JSON attachment safely)**
+
+```javascript
+// ================================================
+// Purpose: Load and parse a JSON file attached to the PDF
+// Placement: Document-level script "loadClients" (or named after the dataset)
+// Privilege: Non-privileged
+// Dependencies: A file named "clients.json" attached to the PDF
+//               (Acrobat Pro: View > Show/Hide > Navigation Panes > Attachments)
+// ================================================
+
+// WHY (ERR-01, ERR-02): The loader is wrapped in try/catch and returns null
+// on any failure. Callers MUST null-check the return value and abort the
+// repopulate flow on null — see "Fail-Safe" pattern in Step 2. Throwing
+// here would leave the dropdown in an inconsistent half-populated state.
+
+function loadClientsJSONData() {
+    try {
+        // getDataObjectContents returns a ReadStream of the attached file's bytes.
+        // It throws if the attachment name does not exist in the document.
+        var stream = this.getDataObjectContents("clients.json");
+        if (!stream) {
+            console.println("loadClients: attachment 'clients.json' not found.");
+            return null;
+        }
+
+        // util.stringFromStream decodes the byte stream as text in the given
+        // charset. UTF-8 is correct for any modern JSON file.
+        var text = util.stringFromStream(stream, "utf-8");
+        return JSON.parse(text);
+    } catch (e) {
+        // Common failures: attachment missing, malformed JSON, encoding mismatch.
+        // Logging instead of alerting keeps form-fill UX uninterrupted on open.
+        console.println("loadClients: failed to load — " + e.message);
+        return null;
+    }
+}
+```
+
+**Step 2: State Preservation — refresh items without losing the user's selection**
+
+The naive refresh — call `setItems()` whenever the document opens — destroys any selection the user had made before saving. Acrobat does not automatically reapply the previous selection after `setItems()`. The fix is to **snapshot the current value, replace items, then restore the value**.
+
+```javascript
+// ================================================
+// Purpose: Repopulate the Clients dropdown from JSON attachment, preserving
+//          any selection the user had made before saving the PDF
+// Placement: Document-level script (same script as loadClientsJSONData)
+// Privilege: Non-privileged
+// Dependencies: loadClientsJSONData() above
+// ================================================
+
+// WHY: When the user opens a partially-filled PDF, we want to refresh the
+// dropdown options (in case the JSON was updated since last save) WITHOUT
+// throwing away the value they previously selected. Three-step pattern:
+//
+//   1. SNAPSHOT — read field.value before any mutation
+//   2. REPLACE  — call setItems() with the new options array
+//   3. RESTORE  — write the snapshotted value back to field.value
+//
+// If the previously selected value is no longer present in the new items
+// list, Acrobat keeps the assignment as a "free text" value on a regular
+// ComboBox (or rejects it on an editable=false ComboBox). Either way the
+// user is alerted by the visual mismatch, which is the correct UX — they
+// know to pick again.
+//
+// FAIL-SAFE: If loadClientsJSONData() returns null (e.g., attachment was
+// removed), we ABORT before clearing the existing items. Wiping the
+// dropdown on a load failure would leave the user with no options at all.
+
+function loadClientsToDropdown() {
+    var field = this.getField("Form.Order.ClientID");
+    if (!field) {
+        console.println("loadClients: field 'Form.Order.ClientID' not found.");
+        return;
+    }
+    if (field.type !== "combobox") {
+        console.println("loadClients: field is not a combobox — abort.");
+        return;
+    }
+
+    var clientData = loadClientsJSONData();
+    if (!clientData) return;  // FAIL-SAFE: keep existing items intact
+
+    // 1. SNAPSHOT
+    var savedValue = field.value;
+
+    // 2. REPLACE — build [displayText, exportValue] pairs.
+    //    The leading "-" placeholder gives the user a way to "unselect"
+    //    without typing free text.
+    var items = [["-", "null"]];
+    for (var i = 0; i < clientData.length; i++) {
+        var c = clientData[i];
+        if (c.label && c.value) {
+            items.push([c.label, c.value]);
+        }
+    }
+    field.setItems(items);
+
+    // 3. RESTORE — only re-apply if the user actually had a meaningful
+    //    selection. Skipping the placeholder avoids re-selecting "-" on
+    //    every open of a fresh form.
+    if (savedValue && savedValue !== "null") {
+        field.value = savedValue;
+    }
+}
+```
+
+**Step 3: State Preservation across a cascade (parent + child restoration)**
+
+When the loader runs at open time on a cascade (Maker → Model, Country → State, Type → Model → Serial), it must restore BOTH the parent and the child — otherwise restoring the parent triggers the cascade's "clear child" behavior and the user loses the child selection.
+
+```javascript
+// ================================================
+// Purpose: Repopulate Maker dropdowns and restore Maker + Model cascade
+// Placement: Document-level script "loadEquipments"
+// Privilege: Non-privileged
+// Dependencies: loadEquipmentsJSONData() (same pattern as Step 1),
+//               equipments.json attached with structure:
+//                 { "MAKER_NAME": ["MODEL1", "MODEL2", ...], ... }
+// ================================================
+
+// WHY: The trick is that we do NOT call the cascade's normal "Keystroke
+// (willCommit)" handler — that would clear the child. Instead we:
+//   1. Snapshot BOTH parent (Maker) and child (Model) values
+//   2. setItems() on the parent with the fresh list
+//   3. Re-assign the saved parent value
+//   4. MANUALLY repopulate the child's items list from the data, including
+//      its own state preservation (if the saved Model still exists in the
+//      new data, restore it; otherwise leave the child empty for the user
+//      to pick again)
+// This avoids triggering the cascade event mid-restore, which would race
+// against the value assignment and either clear the child or leave it
+// stale depending on Acrobat version.
+
+function loadMakersToDropdown(linesQuantity) {
+    var data = loadEquipmentsJSONData();
+    if (!data) return;  // FAIL-SAFE
+
+    // Build the makers list once (same for every row).
+    var makers = [];
+    for (var key in data) {
+        if (data.hasOwnProperty(key)) makers.push(key);
+    }
+
+    for (var i = 0; i < linesQuantity; i++) {
+        var makerField = this.getField("Equipment." + i + ".Maker");
+        var modelField = this.getField("Equipment." + i + ".Model");
+        if (!makerField || makerField.type !== "combobox") continue;
+
+        // SNAPSHOT both parent and child
+        var savedMaker = makerField.value;
+        var savedModel = modelField ? modelField.value : null;
+
+        // REPLACE parent items
+        makerField.setItems(makers);
+
+        // Nothing more to do if the user had not selected a Maker yet.
+        if (!savedMaker || savedMaker === " ") continue;
+
+        // RESTORE parent
+        makerField.value = savedMaker;
+
+        // RESTORE child by repopulating its items from the new data and
+        // re-assigning the saved Model if still present.
+        if (modelField && data[savedMaker]) {
+            var models = ["-"].concat(data[savedMaker]);
+            modelField.setItems(models);
+
+            if (savedModel && savedModel !== "-" &&
+                data[savedMaker].indexOf(savedModel) >= 0) {
+                modelField.value = savedModel;
+            }
+        }
+    }
+}
+```
+
+For three-level cascades (Type → Model → Serial), apply the same pattern recursively: snapshot all three, restore parent, repopulate model and check if savedModel still exists, restore model, repopulate serial and check if savedSerial still exists, restore serial.
+
+**Step 4: Auto-execute on document open**
+
+Place a single function call at the **bottom** of the document-level script. This is what makes the loader actually run when the PDF opens.
+
+```javascript
+// At the very bottom of the "loadClients" document-level script:
+loadClientsToDropdown();
+
+// At the bottom of "loadEquipments":
+loadMakersToDropdown(3);  // 3 rows in the equipments table
+```
+
+WHY at the bottom of a document-level script (not in a Doc/Open action):
+- Document-level scripts execute exactly once per open, in the order they appear in the Document JavaScripts dialog. Putting the call at the bottom guarantees the function is defined before being invoked.
+- Doc/Open actions are stored separately and may run before all document scripts are parsed in older Reader versions, causing `ReferenceError` race conditions.
+- The bottom-of-script call also runs when the developer manually invokes the script from the Acrobat Pro Document JavaScripts dialog ("OK" button) — useful for testing without reopening the PDF.
+
+**Step 5: ComboBox field configuration (the part everyone forgets)**
+
+For the cascade event handler (`setEquipmentModels()` in the parent's Keystroke) to fire **immediately** when the user picks a value from the dropdown list — instead of only on Tab-out or focus change — the field MUST be configured this way in Acrobat Pro:
+
+| Properties tab | Setting | Value |
+|---|---|---|
+| **Format** | Select format category | **Custom** |
+| **Format** | Custom Keystroke Script | `setEquipmentModels();` (or your handler name) |
+| **Options** | **Commit selected value immediately** | ☑ **Checked** (mandatory) |
+
+Without "Commit selected value immediately", the Keystroke event for ComboBox does fire — but only when focus leaves the field. The user picks "JRC" from the dropdown, the Model dropdown stays empty, they click on Model, and only then the cascade runs. This is invariably reported as a bug. **Always include this configuration in placement instructions for cascading ComboBox handlers.**
+
+#### Anti-Pattern: Static Hardcoded Items Without Auto-Execute
+
+The single most common cause of "I added a new option to my data and it's not showing up" is this combination:
+
+1. The dropdown's items were set **once** by manually running a populate function from the Document JavaScripts dialog ("OK" button) at form-build time.
+2. The data lives in a `var FOO_DATA = { ... }` at the top of the script.
+3. The script has **no call** at the bottom (no auto-execute), or the call is commented out (e.g., `//loadFoo(4);`).
+
+When the developer later edits `FOO_DATA` and saves the script, the dropdown items are NOT updated — they were baked into the field at the moment `setItems()` ran, and `setItems()` never ran again. The dropdown is essentially a stale cache.
+
+**Diagnosis checklist** when a user reports "my new dropdown option doesn't appear":
+
+1. Open the Document JavaScripts dialog (Acrobat Pro: Tools > JavaScript > Document JavaScripts).
+2. Look at the relevant script. Is there an unconditional call to the populate function at the bottom (not inside a function definition, not commented out)?
+3. If no — the dropdown is stale. Either (a) add the auto-execute line at the bottom, or (b) instruct the user to run `populateFoo(N)` once in the JS console (Ctrl+J).
+4. If yes — check the data structure for the missing entry, then verify the loader function is iterating it correctly.
+
+**Fix template:** Convert the script to the State Preservation pattern in Steps 2–4 above. After applying the fix, the dropdown self-heals on every open — no manual re-run needed when the data changes.
+
+#### Maintenance Workflow: Updating Live Data Without Rebuilding the PDF
+
+When the JSON attachment OR the document-level script needs to change in a deployed PDF, the typical workflow is to use a small Node script with `pdf-lib` (run outside Acrobat, on the developer's machine or in CI):
+
+| Change | Tool | Effect |
+|---|---|---|
+| Update JSON content (e.g., new client added) | `pdf-lib` script that re-attaches the file via `pdfDoc.attach(bytes, "clients.json", { ... })` after clearing the old entry from the `EmbeddedFiles` Names array | Acrobat reopens; loader script runs; State Preservation kicks in; user's existing selections survive |
+| Update document-level JavaScript | `pdf-lib` script that walks `Catalog → Names → JavaScript → Names`, finds `[scriptName, actionRef]`, and replaces the `/JS` value in the action dict with the new code | Acrobat reopens; new script runs on next open; old script is orphaned in the PDF body (pdf-lib does not GC) |
+
+These external maintenance scripts complement the on-document JavaScript. The document-level loader (Steps 1–4) handles the runtime side; the external script handles the build/maintenance side. Together they enable a workflow where data updates do not require Acrobat Pro at all — just `node update-clients.mjs` from CI.
+
+> **Verification tip**: After replacing an attachment or script, extract it back from the saved PDF (pdf-lib's `PDFRawStream.getContents()` plus `zlib.inflateSync` if `Filter == FlateDecode`) and grep for a known string from your update. The most common bug in these tooling scripts is forgetting to flush a stream or pointing at a stale ref — confirming the round-trip end-to-end catches it immediately.
+
+---
 
 #### Conditional Visibility — Dropdown-Driven
 
