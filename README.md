@@ -14,13 +14,13 @@ Copy one file to any project and get an AI-powered PDF forms expert.
 | **Audit** | Scans existing PDF forms for security risks, deprecated APIs, event misuse, performance anti-patterns, accessibility gaps, and code quality issues |
 | **Test** | Generates console-runnable test suites with assertEqual framework, edge case coverage, and performance benchmarks |
 | **Modernize** | Migrates legacy forms to Acrobat DC standards — deprecated API replacement, script modularization, field renaming, accessibility remediation |
-| **Review** | Reviews developer-provided code snippets against 69+ best practices across 8 categories |
+| **Review** | Reviews developer-provided code snippets against 73+ best practices across 9 categories |
 
 ### What Makes It Different
 
 - **Complete knowledge base** — carries the full Acrobat DC JavaScript API reference, event architecture, security model, field types, formatting utilities, and color system inside the skill file itself
 - **Educational by design** — every generated script includes WHY comments explaining each pattern choice, not just WHAT the code does
-- **69 best practices** — coded IDs (SEC-01, PERF-01, A11Y-01, etc.) cited in generated code and audit reports for precise, actionable feedback
+- **73 best practices** — coded IDs (SEC-01, PERF-01, A11Y-01, FLD-05, etc.) cited in generated code and audit reports for precise, actionable feedback
 - **AcroForms only** — targets the standard, widely-supported AcroForms API. No XFA, no LiveCycle
 - **Reader-compatible** — generated scripts include `app.viewerType` checks and graceful fallbacks for Adobe Reader
 
@@ -86,7 +86,7 @@ Every output from this skill automatically includes:
 
 ## Best Practices Coverage
 
-69 items across 8 categories, each with a coded ID for precise citation:
+73 items across 9 categories, each with a coded ID for precise citation:
 
 | Category | IDs | Count | Examples |
 |----------|-----|-------|----------|
@@ -98,6 +98,7 @@ Every output from this skill automatically includes:
 | Event Architecture | EVT-01 to EVT-07 | 7 | Calculations in Calculate only, no alerts in Calculate |
 | Error Handling | ERR-01 to ERR-07 | 7 | Null-check getField, try/finally for delay, handle NaN |
 | Cross-Viewer | COMPAT-01 to COMPAT-08 | 8 | viewerType checks, submitForm for Reader, ES5 only |
+| Field Flags | FLD-01 to FLD-05 | 5 | Single-field vs cascading-loader diagnosis, never auto-exec multi-row cascade loaders at open |
 
 ## Target Platforms
 
@@ -109,20 +110,21 @@ Every output from this skill automatically includes:
 | Acrobat XI | Legacy opt-in — ES3-only code generation when requested |
 | Browser PDF viewers | Not supported — browsers do not execute Acrobat JavaScript |
 
-## Skill Architecture
+## Skill Architecture (v2.1.0 — progressive disclosure)
 
-The skill file (`10,800+ lines`) is organized into 8 major sections:
+The router file `.claude/commands/pdf-forms.md` (~220 lines) is always loaded. Topic references under `.claude/commands/references/` are loaded on demand:
 
 ```
-pdf-forms.md
-├── 1. Header & Invocation      — trigger patterns, capability router, quality standards
-├── 2. Knowledge Base            — API reference, events, security, field types, formatting, colors, constraints
-├── 3. Code Generation Patterns  — validation, calculations, dynamic, submission, formatting, visual, templates, debug
-├── 4. Audit Engine              — script extraction, deprecated APIs, security, events, performance, accessibility, quality, calc order
-├── 5. Test Generation           — functional tests, edge cases, benchmarks, accessibility audit, cross-viewer matrix
-├── 6. Modernization Patterns    — API migration, modularization, field renaming, accessibility remediation, checklist
-├── 7. Best Practices Checklist  — 69 items across 8 categories with coded IDs
-└── 8. Rules & Constraints       — constitutional principles, code quality standards, output format specs
+.claude/commands/
+├── pdf-forms.md                 — router + constitutional principles + output standards
+└── references/
+    ├── knowledge/               — API, events, security, fields, formatting, colors, platform, combobox-persistence
+    ├── generate/                — validation, calculations, dynamic, submission, formatting, visuals, debugging, templates
+    ├── audit/                   — extraction, deprecated-apis, security, events, performance, accessibility, code-quality, calc-order, field-flag-diagnostic
+    ├── test/                    — functional, edge-cases, performance, accessibility, cross-viewer
+    ├── modernize/               — migration-table, modularization, field-renaming, a11y-remediation, checklist
+    ├── best-practices.md        — 73 items across 9 categories (SEC, PERF, A11Y, CODE, NAME, EVT, ERR, COMPAT, FLD)
+    └── rules.md                 — full constitutional rules, output standards, prohibited patterns
 ```
 
 ## Project Structure
@@ -130,7 +132,8 @@ pdf-forms.md
 ```
 .
 ├── .claude/commands/
-│   └── pdf-forms.md              # THE SKILL (deliverable — copy this to any project)
+│   ├── pdf-forms.md              # Router (trigger, capability map, constitutional principles)
+│   └── references/               # On-demand knowledge base (~40 topic files)
 ├── .specify/                     # Speckit framework (templates, scripts, constitution)
 ├── specs/001-pdf-forms-skill/    # Design artifacts
 │   ├── spec.md                   #   Feature specification (12 stories, 57 FRs)
